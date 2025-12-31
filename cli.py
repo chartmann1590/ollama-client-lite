@@ -1,0 +1,500 @@
+"""CLI interface using Textual for Ollama client."""
+from textual.app import App, ComposeResult
+from textual.containers import Container, Vertical, Horizontal
+from textual.widgets import (
+    Header, Footer, Button, Input, Select, Static, ListView, ListItem, Label
+)
+from textual.binding import Binding
+from textual import events
+from typing import Optional
+import asyncio
+import concurrent.futures
+from ollama_client import OllamaClient
+from thread_manager import ThreadManager
+from config import Config
+
+
+class ModelSelectScreen(App):
+    """Screen for selecting a model."""
+    
+    def __init__(self, client: OllamaClient, **kwargs):
+        super().__init__(**kwargs)
+        self.client = client
+        self.selected_model = None
+    
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Container(
+            Static("Select a Model", classes="title"),
+            Select(id="model_select", prompt="Loading models..."),
+            Horizontal(
+                Button("Select", id="select_btn", variant="primary"),
+                Button("Cancel", id="cancel_btn", variant="default"),
+            ),
+            classes="centered"
+        )
+        yield Footer()
+    
+    def on_mount(self) -> None:
+        """Load models when screen mounts."""
+        self.load_models()
+    
+    def load_models(self) -> None:
+        """Load available models from server."""
+        try:
+            models = self.client.list_models()
+            model_options = [(m.get("name", "unknown"), m.get("name")) for m in models]
+            if model_options:
+                self.query_one("#model_select", Select).set_options(model_options)
+            else:
+                self.query_one("#model_select", Select).set_options([("No models available", None)])
+        except Exception as e:
+            self.query_one("#model_select", Select).set_options([(f"Error: {str(e)}", None)])
+    
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "select_btn":
+            select_widget = self.query_one("#model_select", Select)
+            if select_widget.value != Select.BLANK:
+                self.selected_model = select_widget.value
+                self.dismiss(self.selected_model)
+        elif event.button.id == "cancel_btn":
+            self.dismiss(None)
+
+
+class ServerSelectScreen(App):
+    """Screen for selecting or entering server URL."""
+    
+    def __init__(self, current_url: str, **kwargs):
+        super().__init__(**kwargs)
+        self.current_url = current_url
+        self.selected_url = None
+    
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Container(
+            Static("Configure Ollama Server", classes="title"),
+            Static("Server URL:", classes="label"),
+            Input(id="server_input", value=self.current_url, placeholder="http://localhost:11434"),
+            Horizontal(
+                Button("Connect", id="connect_btn", variant="primary"),
+                Button("Cancel", id="cancel_btn", variant="default"),
+            ),
+            classes="centered"
+        )
+        yield Footer()
+    
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "connect_btn":
+            input_widget = self.query_one("#server_input", Input)
+            url = input_widget.value.strip()
+            if url:
+                self.selected_url = url
+                self.dismiss(url)
+            else:
+                self.notify("Please enter a valid URL", severity="warning")
+        elif event.button.id == "cancel_btn":
+            self.dismiss(None)
+
+
+class ThreadSelectScreen(App):
+    """Screen for selecting or creating a thread."""
+    
+    def __init__(self, thread_manager: ThreadManager, **kwargs):
+        super().__init__(**kwargs)
+        self.thread_manager = thread_manager
+        self.selected_thread = None
+    
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Container(
+            Static("Select a Thread", classes="title"),
+            ListView(id="thread_list"),
+            Horizontal(
+                Button("New Thread", id="new_btn", variant="primary"),
+                Button("Select", id="select_btn", variant="primary"),
+                Button("Cancel", id="cancel_btn", variant="default"),
+            ),
+            classes="centered"
+        )
+        yield Footer()
+    
+    def on_mount(self) -> None:
+        """Load threads when screen mounts."""
+        self.load_threads()
+    
+    def load_threads(self) -> None:
+        """Load available threads."""
+        threads = self.thread_manager.list_threads()
+        list_view = self.query_one("#thread_list", ListView)
+        list_view.clear()
+        
+        for thread in threads:
+            name = thread.get("name", "Unnamed")
+            model = thread.get("model", "unknown")
+            msg_count = thread.get("message_count", 0)
+            display_text = f"{name} ({model}) - {msg_count} messages"
+            list_view.append(ListItem(Label(display_text), id=thread.get("thread_id")))
+    
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        """Handle thread selection."""
+        self.selected_thread = event.item.id
+    
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "new_btn":
+            self.dismiss("new")
+        elif event.button.id == "select_btn":
+            if self.selected_thread:
+                self.dismiss(self.selected_thread)
+            else:
+                self.notify("Please select a thread first", severity="warning")
+        elif event.button.id == "cancel_btn":
+            self.dismiss(None)
+
+
+class ChatScreen(App):
+    """Main chat interface."""
+    
+    BINDINGS = [
+        Binding("ctrl+q", "quit", "Quit"),
+        Binding("ctrl+n", "new_thread", "New Thread"),
+        Binding("ctrl+t", "threads", "Threads"),
+        Binding("ctrl+m", "model", "Model"),
+        Binding("ctrl+s", "server", "Server"),
+    ]
+    
+    def __init__(self, client: OllamaClient, thread_manager: ThreadManager, config: Config, **kwargs):
+        super().__init__(**kwargs)
+        self.client = client
+        self.thread_manager = thread_manager
+        self.config = config
+        self.current_thread_id: Optional[str] = None
+        self.current_model: Optional[str] = None
+        self.is_streaming = False
+    
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Container(
+            Static(id="status", classes="status"),
+            Container(id="chat_area", classes="chat-area"),
+            Horizontal(
+                Input(id="message_input", placeholder="Type your message... (Ctrl+Enter to send, /help for commands)"),
+                Button("Send", id="send_btn", variant="primary"),
+            ),
+            classes="chat-container"
+        )
+        yield Footer()
+    
+    def on_mount(self) -> None:
+        """Initialize chat screen."""
+        server_status = f"Server: {self.client.base_url}"
+        self.update_status(f"{server_status} | Not connected. Select a model and thread to start.")
+        self.query_one("#message_input", Input).focus()
+    
+    def update_status(self, message: str) -> None:
+        """Update status bar."""
+        status = self.query_one("#status", Static)
+        status.update(message)
+    
+    async def action_new_thread(self) -> None:
+        """Create a new thread."""
+        if not self.current_model:
+            self.notify("Please select a model first", severity="warning")
+            return
+        
+        thread_id = self.thread_manager.create_thread(self.current_model)
+        await self.load_thread(thread_id)
+        self.notify("New thread created", severity="success")
+    
+    async def action_threads(self) -> None:
+        """Show thread selection screen."""
+        screen = ThreadSelectScreen(self.thread_manager)
+        result = await self.push_screen_wait(screen)
+        
+        if result == "new":
+            if not self.current_model:
+                self.notify("Please select a model first", severity="warning")
+                return
+            thread_id = self.thread_manager.create_thread(self.current_model)
+            await self.load_thread(thread_id)
+        elif result:
+            await self.load_thread(result)
+    
+    async def action_model(self) -> None:
+        """Show model selection screen."""
+        screen = ModelSelectScreen(self.client)
+        result = await self.push_screen_wait(screen)
+        
+        if result:
+            self.current_model = result
+            self.config.default_model = result
+            server_status = f"Server: {self.client.base_url}"
+            self.update_status(f"{server_status} | Model: {result}")
+            self.notify(f"Model set to {result}", severity="success")
+    
+    async def action_server(self) -> None:
+        """Show server URL configuration screen."""
+        screen = ServerSelectScreen(self.client.base_url)
+        result = await self.push_screen_wait(screen)
+        
+        if result:
+            # Update config
+            self.config.server_url = result
+            
+            # Reinitialize client
+            self.client = OllamaClient(result)
+            
+            # Test connection
+            if self.client.test_connection():
+                self.notify(f"Connected to {result}", severity="success")
+            else:
+                self.notify(f"Could not connect to {result}", severity="warning")
+            
+            # Update status
+            server_status = f"Server: {result}"
+            if self.current_model:
+                self.update_status(f"{server_status} | Model: {self.current_model}")
+            else:
+                self.update_status(f"{server_status} | Select a model to start")
+            
+            # Reload models
+            try:
+                models = self.client.list_models()
+                if models:
+                    self.notify(f"Found {len(models)} model(s)", severity="information")
+            except Exception as e:
+                self.notify(f"Error loading models: {str(e)}", severity="error")
+    
+    async def load_thread(self, thread_id: str) -> None:
+        """Load a thread and display its messages."""
+        thread = self.thread_manager.get_thread(thread_id)
+        if not thread:
+            self.notify("Thread not found", severity="error")
+            return
+        
+        self.current_thread_id = thread_id
+        self.current_model = thread.get("model")
+        self.config.default_model = self.current_model
+        
+        # Update status
+        thread_name = thread.get("name", "Unnamed")
+        server_status = f"Server: {self.client.base_url}"
+        self.update_status(f"{server_status} | Thread: {thread_name} | Model: {self.current_model}")
+        
+        # Clear and load messages
+        chat_area = self.query_one("#chat_area", Container)
+        chat_area.remove_children()
+        
+        messages = thread.get("messages", [])
+        for msg in messages:
+            role = msg.get("role", "user")
+            content = msg.get("content", "")
+            self.add_message_to_chat(role, content)
+    
+    def add_message_to_chat(self, role: str, content: str) -> None:
+        """Add a message to the chat area."""
+        chat_area = self.query_one("#chat_area", Container)
+        
+        if role == "user":
+            widget = Static(f"[bold blue]You:[/bold blue] {content}", classes="message", classes_="user-message")
+        else:
+            widget = Static(f"[bold green]Assistant:[/bold green] {content}", classes="message", classes_="assistant-message")
+        
+        chat_area.mount(widget)
+        chat_area.scroll_end()
+    
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Handle message input submission."""
+        if event.input.id == "message_input":
+            message = event.input.value.strip()
+            if not message:
+                return
+            
+            # Handle commands
+            if message.startswith("/"):
+                await self.handle_command(message)
+                event.input.value = ""
+                return
+            
+            if not self.current_thread_id or not self.current_model:
+                self.notify("Please select a model and thread first", severity="warning")
+                return
+            
+            if self.is_streaming:
+                self.notify("Please wait for current response to finish", severity="warning")
+                return
+            
+            # Add user message
+            self.add_message_to_chat("user", message)
+            self.thread_manager.add_message(self.current_thread_id, "user", message)
+            event.input.value = ""
+            
+            # Get response
+            await self.send_message(message)
+    
+    async def handle_command(self, command: str) -> None:
+        """Handle chat commands."""
+        parts = command.split()
+        cmd = parts[0].lower()
+        
+        if cmd == "/help":
+            help_text = """
+Commands:
+  /new - Create new thread
+  /threads - Show thread list
+  /model - Select model
+  /server - Configure server URL
+  /exit - Exit application
+            """
+            self.notify(help_text, severity="information", timeout=5)
+        elif cmd == "/new":
+            await self.action_new_thread()
+        elif cmd == "/threads":
+            await self.action_threads()
+        elif cmd == "/model":
+            await self.action_model()
+        elif cmd == "/server":
+            await self.action_server()
+        elif cmd == "/exit":
+            await self.action_quit()
+        else:
+            self.notify(f"Unknown command: {cmd}. Type /help for help.", severity="warning")
+    
+    async def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button presses."""
+        if event.button.id == "send_btn":
+            input_widget = self.query_one("#message_input", Input)
+            input_widget.post_message(Input.Submitted(input_widget))
+    
+    async def send_message(self, user_message: str) -> None:
+        """Send message to Ollama and stream response."""
+        if not self.current_thread_id or not self.current_model:
+            return
+        
+        self.is_streaming = True
+        
+        try:
+            # Get conversation history
+            messages = self.thread_manager.get_messages(self.current_thread_id)
+            
+            # Create streaming response widget
+            chat_area = self.query_one("#chat_area", Container)
+            response_widget = Static("[bold green]Assistant:[/bold green] ", classes="message", classes_="assistant-message")
+            chat_area.mount(response_widget)
+            chat_area.scroll_end()
+            
+            # Stream response
+            full_response = ""
+            async for chunk in self.stream_chat(messages):
+                if "error" in chunk:
+                    raise Exception(chunk["error"])
+                if "message" in chunk and "content" in chunk["message"]:
+                    content = chunk["message"]["content"]
+                    full_response += content
+                    response_widget.update(f"[bold green]Assistant:[/bold green] {full_response}")
+                    chat_area.scroll_end()
+                    await asyncio.sleep(0)  # Yield to event loop
+            
+            # Save assistant response
+            if full_response:
+                self.thread_manager.add_message(self.current_thread_id, "assistant", full_response)
+        
+        except Exception as e:
+            self.notify(f"Error: {str(e)}", severity="error")
+            chat_area = self.query_one("#chat_area", Container)
+            error_widget = Static(f"[red]Error: {str(e)}[/red]", classes="message")
+            chat_area.mount(error_widget)
+        
+        finally:
+            self.is_streaming = False
+    
+    async def stream_chat(self, messages: list):
+        """Stream chat response from Ollama."""
+        import concurrent.futures
+        import queue
+        
+        # Use a queue to pass chunks from background thread to async generator
+        chunk_queue = queue.Queue()
+        
+        def _stream():
+            try:
+                for chunk in self.client.chat(self.current_model, messages, stream=True):
+                    chunk_queue.put(chunk)
+            except Exception as e:
+                # Put error in queue
+                chunk_queue.put({"error": str(e)})
+            finally:
+                # Signal end of stream
+                chunk_queue.put(None)
+        
+        # Run streaming in executor
+        loop = asyncio.get_event_loop()
+        executor = concurrent.futures.ThreadPoolExecutor()
+        future = loop.run_in_executor(executor, _stream)
+        
+        # Yield chunks as they arrive
+        while True:
+            # Check if future is done
+            if future.done():
+                # Get any remaining chunks
+                while not chunk_queue.empty():
+                    chunk = chunk_queue.get_nowait()
+                    if chunk is None:
+                        break
+                    yield chunk
+                break
+            
+            # Try to get a chunk (non-blocking)
+            try:
+                chunk = chunk_queue.get_nowait()
+                if chunk is None:
+                    # End of stream
+                    break
+                yield chunk
+            except queue.Empty:
+                # No chunk yet, yield control and check again
+                await asyncio.sleep(0.01)
+        
+        # Clean up
+        executor.shutdown(wait=False)
+    
+    async def action_quit(self) -> None:
+        """Quit the application."""
+        self.exit()
+
+
+def run_cli(server_url: Optional[str] = None, model: Optional[str] = None):
+    """Run the CLI interface.
+    
+    Args:
+        server_url: Optional Ollama server URL
+        model: Optional default model name
+    """
+    config = Config()
+    
+    if server_url:
+        config.server_url = server_url
+    
+    if model:
+        config.default_model = model
+    
+    client = OllamaClient(config.server_url)
+    thread_manager = ThreadManager()
+    
+    # Test connection
+    if not client.test_connection():
+        print(f"Warning: Could not connect to Ollama server at {config.server_url}")
+        print("You can still proceed, but connection will be tested when needed.")
+    
+    app = ChatScreen(client, thread_manager, config)
+    
+    # Set default model if provided
+    if config.default_model:
+        app.current_model = config.default_model
+        server_status = f"Server: {client.base_url}"
+        app.update_status(f"{server_status} | Model: {config.default_model}")
+    else:
+        server_status = f"Server: {client.base_url}"
+        app.update_status(f"{server_status} | Select a model to start")
+    
+    app.run()
+
