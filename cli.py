@@ -112,6 +112,7 @@ class ThreadSelectScreen(App):
             Horizontal(
                 Button("New Thread", id="new_btn", variant="primary"),
                 Button("Select", id="select_btn", variant="primary"),
+                Button("Delete", id="delete_btn", variant="error"),
                 Button("Cancel", id="cancel_btn", variant="default"),
             ),
             classes="centered"
@@ -147,6 +148,20 @@ class ThreadSelectScreen(App):
                 self.dismiss(self.selected_thread)
             else:
                 self.notify("Please select a thread first", severity="warning")
+        elif event.button.id == "delete_btn":
+            if self.selected_thread:
+                thread = self.thread_manager.get_thread(self.selected_thread)
+                thread_name = thread.get("name", "Unnamed") if thread else "this thread"
+                # For CLI, we'll use a simple confirmation dialog
+                # In Textual, we can use a modal dialog, but for simplicity, just delete
+                if self.thread_manager.delete_thread(self.selected_thread):
+                    self.notify(f"Thread '{thread_name}' deleted", severity="success")
+                    self.selected_thread = None
+                    self.load_threads()
+                else:
+                    self.notify("Failed to delete thread", severity="error")
+            else:
+                self.notify("Please select a thread to delete", severity="warning")
         elif event.button.id == "cancel_btn":
             self.dismiss(None)
 
@@ -160,6 +175,7 @@ class ChatScreen(App):
         Binding("ctrl+t", "threads", "Threads"),
         Binding("ctrl+m", "model", "Model"),
         Binding("ctrl+s", "server", "Server"),
+        Binding("ctrl+d", "delete_thread", "Delete Thread"),
     ]
     
     def __init__(self, client: OllamaClient, thread_manager: ThreadManager, config: Config, **kwargs):
@@ -218,6 +234,30 @@ class ChatScreen(App):
             await self.load_thread(thread_id)
         elif result:
             await self.load_thread(result)
+    
+    async def action_delete_thread(self) -> None:
+        """Delete the current thread."""
+        if not self.current_thread_id:
+            self.notify("No thread selected", severity="warning")
+            return
+        
+        thread = self.thread_manager.get_thread(self.current_thread_id)
+        thread_name = thread.get("name", "Unnamed") if thread else "this thread"
+        
+        if self.thread_manager.delete_thread(self.current_thread_id):
+            self.notify(f"Thread '{thread_name}' deleted", severity="success")
+            self.current_thread_id = None
+            # Clear chat area
+            chat_area = self.query_one("#chat_area", Container)
+            chat_area.remove_children()
+            # Update status
+            server_status = f"Server: {self.client.base_url}"
+            if self.current_model:
+                self.update_status(f"{server_status} | Model: {self.current_model} | No thread selected")
+            else:
+                self.update_status(f"{server_status} | Select a model and thread to start")
+        else:
+            self.notify("Failed to delete thread", severity="error")
     
     async def action_model(self) -> None:
         """Show model selection screen."""
@@ -325,7 +365,10 @@ class ChatScreen(App):
             
             # Add user message
             self.add_message_to_chat("user", message)
-            self.thread_manager.add_message(self.current_thread_id, "user", message)
+            # Save user message first (before getting response to ensure it's in history)
+            if not self.thread_manager.add_message(self.current_thread_id, "user", message):
+                self.notify("Failed to save message to thread", severity="error")
+                return
             event.input.value = ""
             
             # Get response
@@ -341,6 +384,7 @@ class ChatScreen(App):
 Commands:
   /new - Create new thread
   /threads - Show thread list
+  /delete - Delete current thread
   /model - Select model
   /server - Configure server URL
   /exit - Exit application
@@ -350,6 +394,8 @@ Commands:
             await self.action_new_thread()
         elif cmd == "/threads":
             await self.action_threads()
+        elif cmd == "/delete":
+            await self.action_delete_thread()
         elif cmd == "/model":
             await self.action_model()
         elif cmd == "/server":
@@ -373,8 +419,29 @@ Commands:
         self.is_streaming = True
         
         try:
-            # Get conversation history
+            # Validate thread and model
+            if not self.current_thread_id or not self.current_model:
+                raise ValueError("Thread or model not set")
+            
+            # Get conversation history - ensure we have the latest messages
             messages = self.thread_manager.get_messages(self.current_thread_id)
+            
+            # Validate messages format
+            if not messages:
+                raise ValueError("No messages found in thread")
+            
+            # Ensure messages are in correct format for Ollama API
+            formatted_messages = []
+            for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                content = msg.get("content")
+                if role and content:
+                    formatted_messages.append({"role": role, "content": str(content)})
+            
+            if not formatted_messages:
+                raise ValueError("No valid messages found in thread")
             
             # Create streaming response widget
             chat_area = self.query_one("#chat_area", Container)
@@ -384,7 +451,7 @@ Commands:
             
             # Stream response
             full_response = ""
-            async for chunk in self.stream_chat(messages):
+            async for chunk in self.stream_chat(formatted_messages):
                 if "error" in chunk:
                     raise Exception(chunk["error"])
                 if "message" in chunk and "content" in chunk["message"]:
@@ -417,6 +484,16 @@ Commands:
         
         def _stream():
             try:
+                # Ensure we have a valid model
+                if not self.current_model:
+                    chunk_queue.put({"error": "No model selected"})
+                    return
+                
+                # Ensure messages are properly formatted
+                if not messages or not isinstance(messages, list):
+                    chunk_queue.put({"error": "Invalid messages format"})
+                    return
+                
                 for chunk in self.client.chat(self.current_model, messages, stream=True):
                     chunk_queue.put(chunk)
             except Exception as e:

@@ -253,14 +253,59 @@ class ChatGUI:
             model = thread.get("model", "unknown")
             msg_count = thread.get("message_count", 0)
             
+            # Create a frame for each thread with button and delete button
+            thread_frame = ctk.CTkFrame(self.thread_listbox)
+            thread_frame.pack(fill="x", pady=2)
+            
             thread_btn = ctk.CTkButton(
-                self.thread_listbox,
+                thread_frame,
                 text=f"{name}\n({model}) - {msg_count} msgs",
                 command=lambda tid=thread_id: self.load_thread(tid),
                 anchor="w",
-                height=50
+                height=50,
+                fg_color="transparent",
+                hover_color=("gray70", "gray30")
             )
-            thread_btn.pack(fill="x", pady=2)
+            thread_btn.pack(side="left", fill="both", expand=True, padx=(0, 2))
+            
+            delete_btn = ctk.CTkButton(
+                thread_frame,
+                text="×",
+                command=lambda tid=thread_id: self.delete_thread(tid),
+                width=30,
+                height=50,
+                fg_color="#d32f2f",
+                hover_color="#b71c1c"
+            )
+            delete_btn.pack(side="right", padx=(2, 0))
+    
+    def delete_thread(self, thread_id: str):
+        """Delete a thread."""
+        if not thread_id:
+            return
+        
+        # Confirm deletion
+        thread = self.thread_manager.get_thread(thread_id)
+        thread_name = thread.get("name", "Unnamed") if thread else "this thread"
+        
+        if not messagebox.askyesno("Delete Thread", f"Are you sure you want to delete '{thread_name}'?"):
+            return
+        
+        # Delete the thread
+        if self.thread_manager.delete_thread(thread_id):
+            # If we deleted the current thread, clear the chat
+            if self.current_thread_id == thread_id:
+                self.current_thread_id = None
+                self.chat_display.config(state="normal")
+                self.chat_display.delete("1.0", "end")
+                self.chat_display.config(state="disabled")
+                self.update_status("No thread selected")
+            
+            # Reload thread list
+            self.load_threads_list()
+            messagebox.showinfo("Success", "Thread deleted successfully")
+        else:
+            messagebox.showerror("Error", "Failed to delete thread")
     
     def create_new_thread(self):
         """Create a new conversation thread."""
@@ -336,8 +381,10 @@ class ChatGUI:
         self.chat_display.config(state="disabled")
         self.chat_display.see("end")
         
-        # Save user message
-        self.thread_manager.add_message(self.current_thread_id, "user", message)
+        # Save user message first (before getting response to ensure it's in history)
+        if not self.thread_manager.add_message(self.current_thread_id, "user", message):
+            messagebox.showerror("Error", "Failed to save message to thread")
+            return
         
         # Get response in background thread
         threading.Thread(target=self.get_response, daemon=True).start()
@@ -347,8 +394,29 @@ class ChatGUI:
         self.is_streaming = True
         
         try:
-            # Get conversation history
+            # Validate thread and model
+            if not self.current_thread_id or not self.current_model:
+                raise ValueError("Thread or model not set")
+            
+            # Get conversation history - ensure we have the latest messages
             messages = self.thread_manager.get_messages(self.current_thread_id)
+            
+            # Validate messages format
+            if not messages:
+                raise ValueError("No messages found in thread")
+            
+            # Ensure messages are in correct format for Ollama API
+            formatted_messages = []
+            for msg in messages:
+                if not isinstance(msg, dict):
+                    continue
+                role = msg.get("role")
+                content = msg.get("content")
+                if role and content:
+                    formatted_messages.append({"role": role, "content": str(content)})
+            
+            if not formatted_messages:
+                raise ValueError("No valid messages found in thread")
             
             # Use a list to store response (allows proper closure capture)
             response_text = [""]
@@ -370,7 +438,7 @@ class ChatGUI:
             # Stream response
             full_response = ""
             
-            for chunk in self.client.chat(self.current_model, messages, stream=True):
+            for chunk in self.client.chat(self.current_model, formatted_messages, stream=True):
                 if "message" in chunk and "content" in chunk["message"]:
                     content = chunk["message"]["content"]
                     full_response += content

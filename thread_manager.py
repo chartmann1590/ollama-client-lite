@@ -205,10 +205,21 @@ class ThreadManager:
         
         messages = []
         for msg in thread_data.get("messages", []):
-            messages.append({
-                "role": msg.get("role"),
-                "content": msg.get("content")
-            })
+            # Validate message format
+            if not isinstance(msg, dict):
+                continue
+            
+            role = msg.get("role")
+            content = msg.get("content")
+            
+            # Only include valid messages with both role and content
+            if role and content is not None:
+                # Ensure content is a string
+                content_str = str(content) if content else ""
+                messages.append({
+                    "role": str(role),
+                    "content": content_str
+                })
         
         return messages
     
