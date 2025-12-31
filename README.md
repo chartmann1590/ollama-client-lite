@@ -7,10 +7,13 @@ A lightweight Ollama client for Windows that connects to remote Ollama installat
 - **Remote Connection**: Connect to any Ollama server (local or remote)
 - **Model Management**: List and select from available models on your server
 - **Threaded Conversations**: Create multiple conversation threads, each with its own history
+- **Thread Management**: Create, switch, and delete conversation threads
 - **Dual Interface**: Beautiful GUI (CustomTkinter) and CLI (Textual TUI) interfaces
 - **Streaming Responses**: Real-time streaming of model responses
+- **Click-to-Copy**: Click AI responses in CLI to copy them to clipboard (with proper UTF-8 encoding)
 - **Persistent History**: All conversations are saved locally in JSON format
 - **Auto-Detection**: Automatically chooses GUI or CLI mode based on environment
+- **Extended Timeouts**: Configurable timeouts for long-running AI responses
 
 ## Installation
 
@@ -29,7 +32,7 @@ pip install -r requirements.txt
 Or install manually:
 
 ```bash
-pip install requests customtkinter rich textual
+pip install requests customtkinter rich textual pyperclip
 ```
 
 ## Usage
@@ -85,6 +88,7 @@ The GUI provides a modern, user-friendly interface:
 
 - Click "New Thread" to start a new conversation
 - Click any thread in the sidebar to switch conversations
+- Click the "×" button next to any thread to delete it
 - Select a model from the dropdown (click "Refresh" to reload models)
 - Type your message and press Ctrl+Enter or click Send
 - Responses stream in real-time
@@ -97,7 +101,9 @@ The CLI provides a beautiful terminal interface using Textual:
 
 - **Ctrl+N**: Create new thread
 - **Ctrl+T**: Show thread list
-- **Ctrl+M**: Select model
+- **F2**: Select model
+- **Ctrl+S**: Configure server URL
+- **Ctrl+D**: Delete current thread
 - **Ctrl+Q**: Quit application
 
 ### CLI Commands
@@ -106,7 +112,9 @@ While in chat mode, you can use these commands:
 
 - `/new` - Create new thread
 - `/threads` - Show thread list
-- `/model` - Select model
+- `/delete` - Delete current thread
+- `/model` or `/m` - Select model
+- `/server` - Configure server URL
 - `/exit` - Exit application
 - `/help` - Show help
 
@@ -114,8 +122,11 @@ While in chat mode, you can use these commands:
 
 - Interactive menus for model and thread selection
 - Color-coded messages (blue for user, green for assistant)
+- **Click-to-Copy**: Click any AI response to copy it to clipboard with proper UTF-8 encoding
 - Streaming responses with real-time updates
 - Full conversation history per thread
+- Scrollable chat area with input fixed at bottom
+- Thread deletion with confirmation
 
 ## Configuration
 
@@ -245,6 +256,7 @@ python main.py
 - `customtkinter`: Modern GUI framework
 - `rich`: Beautiful terminal output
 - `textual`: TUI framework for CLI
+- `pyperclip`: Clipboard access for copy functionality
 
 ## License
 
@@ -260,4 +272,7 @@ Contributions are welcome! Please feel free to submit issues or pull requests.
 - All threads are stored locally in JSON format
 - The client automatically detects whether to use GUI or CLI mode
 - Streaming responses provide real-time feedback
+- AI responses in CLI can be clicked to copy to clipboard (UTF-8 encoded)
+- Threads can be deleted from both GUI (× button) and CLI (Ctrl+D or /delete command)
+- Extended timeout (5 minutes) for long-running AI responses
 

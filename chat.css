@@ -1,0 +1,20 @@
+/* Chat screen styles */
+Screen {
+    layout: vertical;
+}
+
+#main_container {
+    height: 1fr;
+}
+
+#chat_area {
+    height: 1fr;
+    min-height: 1;
+}
+
+#input_container {
+    dock: bottom;
+    height: auto;
+    padding: 1;
+}
+

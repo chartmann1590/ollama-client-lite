@@ -255,19 +255,13 @@ class ChatGUI:
             
             # Create a frame for each thread with button and delete button
             thread_frame = ctk.CTkFrame(self.thread_listbox)
-            thread_frame.pack(fill="x", pady=2)
+            thread_frame.pack(fill="x", pady=2, padx=2)
             
-            thread_btn = ctk.CTkButton(
-                thread_frame,
-                text=f"{name}\n({model}) - {msg_count} msgs",
-                command=lambda tid=thread_id: self.load_thread(tid),
-                anchor="w",
-                height=50,
-                fg_color="transparent",
-                hover_color=("gray70", "gray30")
-            )
-            thread_btn.pack(side="left", fill="both", expand=True, padx=(0, 2))
+            # Truncate thread name if too long to make room for delete button
+            display_name = name[:25] + "..." if len(name) > 25 else name
+            display_text = f"{display_name}\n({model}) - {msg_count} msgs"
             
+            # Delete button first (right side) - fixed width
             delete_btn = ctk.CTkButton(
                 thread_frame,
                 text="×",
@@ -275,9 +269,22 @@ class ChatGUI:
                 width=30,
                 height=50,
                 fg_color="#d32f2f",
-                hover_color="#b71c1c"
+                hover_color="#b71c1c",
+                font=ctk.CTkFont(size=18, weight="bold")
             )
             delete_btn.pack(side="right", padx=(2, 0))
+            
+            # Thread button (left side) - takes remaining space
+            thread_btn = ctk.CTkButton(
+                thread_frame,
+                text=display_text,
+                command=lambda tid=thread_id: self.load_thread(tid),
+                anchor="w",
+                height=50,
+                fg_color="transparent",
+                hover_color=("gray70", "gray30")
+            )
+            thread_btn.pack(side="left", fill="both", expand=True, padx=(0, 2))
     
     def delete_thread(self, thread_id: str):
         """Delete a thread."""
@@ -476,10 +483,12 @@ class ChatGUI:
             self.root.after(0, finish_response)
         
         except Exception as e:
-            self.root.after(0, lambda: messagebox.showerror("Error", f"Failed to get response: {str(e)}"))
-            def show_error():
+            # Capture error message string for proper closure
+            error_msg = str(e)
+            self.root.after(0, lambda msg=error_msg: messagebox.showerror("Error", f"Failed to get response: {msg}"))
+            def show_error(msg=error_msg):
                 self.chat_display.config(state="normal")
-                self.chat_display.insert("end", f"Error: {str(e)}\n\n", "error_tag")
+                self.chat_display.insert("end", f"Error: {msg}\n\n", "error_tag")
                 self.chat_display.config(state="disabled")
                 self.response_start_mark = None
             self.root.after(0, show_error)

@@ -15,7 +15,7 @@ class OllamaClient:
         """
         self.base_url = base_url.rstrip('/')
         self.api_url = f"{self.base_url}/api"
-        self.timeout = 30
+        self.timeout = 300  # 5 minutes timeout for long-running requests
     
     def _make_request(self, method: str, endpoint: str, **kwargs) -> requests.Response:
         """Make HTTP request to Ollama API.
